@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from androidtvremote2.const import LOGGER
+from androidtvremote2.remote import VOICE_SAMPLE_RATE
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -18,31 +19,42 @@ class VoiceStream:
     Obtained from AndroidTVRemote.start_voice().
     """
 
-    def __init__(self, proto: RemoteProtocol, session_id: int) -> None:
+    def __init__(self, proto: RemoteProtocol, session_id: int, *, sample_rate: int = VOICE_SAMPLE_RATE) -> None:
         """Initialize.
 
         param proto: RemoteProtocol instance.
         param session_id: voice session id.
+        param sample_rate: sample rate in Hz the session was started with.
         """
         self._proto = proto
         self.session_id = session_id
+        self.sample_rate = sample_rate
         self._closed = False
+
+    @property
+    def closed(self) -> bool:
+        """Whether the voice session is over: ended with end(), or ended by the device as send_chunk detects."""
+        return self._closed
 
     def send_chunk(self, chunk: bytes) -> bool:
         """Send a chunk of audio data.
 
-        - The audio data must be 16-bit PCM, mono, 8000 Hz.
-        - The chunk size should be at least 8 KB. Smaller chunks will be padded with zeros.
-        - Chunk sizes larger than 20 KB will be split into multiple chunks.
+        - The audio data must be 16-bit PCM, mono, at the sample rate of the session (``sample_rate``).
+        - The audio is sent unchanged in messages of the session's chunk size, 100 ms of audio by
+          default. Audio that does not fill a message waits for the next chunk, or for end(), which
+          sends the rest in whole samples.
 
-        :param chunk: The PCM audio data chunk to be sent. Should be a multiple of 8 KB.
-        :return: False if a voice session is closed.
+        :param chunk: The PCM audio data chunk to be sent, of any length.
+        :return: False if the voice session is closed: ended with end() or by the device, for example
+            when it stopped listening. The audio is not sent then.
         :raises ConnectionClosed: If the connection is lost.
         """
         if self._closed:
             LOGGER.debug("VoiceStream already closed")
             return False
-        self._proto.send_voice_chunk(chunk, self.session_id)
+        if not self._proto.send_voice_chunk(chunk, self.session_id):
+            self._closed = True
+            return False
         return True
 
     def end(self) -> None:

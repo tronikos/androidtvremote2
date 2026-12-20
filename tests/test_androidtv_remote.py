@@ -14,7 +14,7 @@ from cryptography.x509.oid import NameOID
 from androidtvremote2 import AndroidTVRemote, VoiceStream
 from androidtvremote2.androidtv_remote import _parse_name_and_mac
 from androidtvremote2.exceptions import ConnectionClosed, InvalidAuth
-from androidtvremote2.remote import VOICE_CHUNK_MIN_SIZE
+from androidtvremote2.remote import VOICE_CHUNK_MS, VOICE_SAMPLE_RATE, Feature
 from androidtvremote2.remotemessage_pb2 import RemoteDirection, RemoteKeyCode, RemoteMessage
 
 from .conftest import FakeTransport, parse_written
@@ -24,6 +24,10 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from .conftest import RemoteHarness
+
+
+# Bytes of audio in one message of a session at the default 8 kHz: 100 ms.
+CHUNK = VOICE_SAMPLE_RATE * 2 * VOICE_CHUNK_MS // 1000
 
 
 @pytest.fixture
@@ -108,6 +112,46 @@ async def test_start_voice_returns_a_stream(remote: AndroidTVRemote, connected: 
 
     assert isinstance(stream, VoiceStream)
     assert stream.session_id == 99
+    assert stream.sample_rate == 8000
+
+
+async def test_start_voice_with_a_sample_rate(remote: AndroidTVRemote, connected: RemoteHarness) -> None:
+    """The sample rate reaches the device in the voice begin and is kept by the stream."""
+    task = asyncio.ensure_future(remote.start_voice(timeout=1.0, sample_rate=16000))
+    await answer_voice_begin(connected, session_id=7)
+    stream = await task
+
+    assert stream.sample_rate == 16000
+    assert connected.sent()[-1].remote_voice_begin.sample_rate == 16000
+
+
+async def test_start_voice_with_push_to_talk(remote: AndroidTVRemote, remote_factory: Callable[..., RemoteHarness]) -> None:
+    """Push-to-talk returns a stream for the negative session id at once, without a key."""
+    harness = remote_factory(enable_push_to_talk=True)
+    remote._remote_message_protocol = harness.protocol
+    configure = RemoteMessage()
+    configure.remote_configure.code1 = int(Feature.KEY | Feature.APP_LINK | Feature.VOICE | Feature.PTT_ASSISTANT)
+    harness.receive(configure)
+    harness.clear()
+
+    assert remote.is_push_to_talk_enabled is True
+    stream = await remote.start_voice(sample_rate=16000, push_to_talk=True)
+
+    assert (stream.session_id, stream.sample_rate) == (-1, 16000)
+    (sent,) = harness.sent()
+    assert sent.remote_voice_begin.session_id == -1
+
+
+async def test_new_voice_options_are_keyword_only(remote: AndroidTVRemote, connected: RemoteHarness) -> None:
+    """sample_rate and push_to_talk are named in a call; a positional value is refused before anything is sent."""
+    with pytest.raises(TypeError):
+        await remote.start_voice(1.0, 16000)  # type: ignore[call-arg]
+    assert connected.sent() == []
+
+
+async def test_push_to_talk_enabled_is_none_without_a_connection(remote: AndroidTVRemote) -> None:
+    """Without a connection it is not known whether push-to-talk is enabled."""
+    assert remote.is_push_to_talk_enabled is None
 
 
 # --- state and callbacks ------------------------------------------------------------
@@ -404,7 +448,7 @@ async def test_voice_round_trip_through_the_facade(remote: AndroidTVRemote, conn
     task = asyncio.ensure_future(remote.start_voice(timeout=1.0))
     await answer_voice_begin(connected, session_id=1)
     async with await task as stream:
-        stream.send_chunk(b"a" * VOICE_CHUNK_MIN_SIZE)
+        stream.send_chunk(b"a" * CHUNK)
 
     payloads = [msg for msg in connected.sent() if msg.HasField("remote_voice_payload")]
     assert len(payloads) == 1

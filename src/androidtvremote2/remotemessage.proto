@@ -39,17 +39,24 @@ message RemoteVoiceEnd {
   int32 session_id = 1;
 }
 
-message RemoteVoicePayload {
-  int32 session_id = 1;
-  // Audio configuration in RemoteVoiceBegin is unknown.
-  // Default audio sample payload is a sequence of 16-bit PCM, 8 kHz, mono samples, split into 20 KB messages.
-  bytes samples = 2;
-}
-
+// From the Android device: an app started recording, for example after KEYCODE_SEARCH, and asks for audio.
+// From the client: the answer that opens the voice session. It echoes session_id and may set the audio configuration.
+// Push-to-talk: the client opens a session of its own, without a request of the device and without an answer.
+// The audio follows in RemoteMessage.remote_voice_payload.
 message RemoteVoiceBegin {
+  // Positive from the Android device. From the client: the same id, or a negative id for push-to-talk, which needs
+  // the feature PTT_ASSISTANT (16) in RemoteConfigure.code1.
   int32 session_id = 1;
-  // Package name is sent from the Android device as a response to sending KEYCODE_SEARCH and not required when sending audio.
-  string package_name = 2;
+  // Sent from the Android device: the packages of the recording app. Not required when sending audio.
+  repeated string package_name = 2;
+  // Sent from the client: the audio configuration. Fields that are not set default to 8000 Hz, mono, 16-bit PCM.
+  // 48000 must be a multiple of the sample rate: 8000, 12000, 16000, 24000 or 48000. For push-to-talk, 16000 must be
+  // a multiple of it: 8000 or 16000.
+  int32 sample_rate = 10;
+  // android.media.AudioFormat.CHANNEL_IN_MONO (16). Other values are rejected.
+  int32 channel_config = 11;
+  // android.media.AudioFormat.ENCODING_PCM_16BIT (2).
+  int32 audio_format = 12;
 }
 
 message RemoteTextFieldStatus {
@@ -883,7 +890,9 @@ message RemoteConfigure {
 }
 
 message RemoteError{
-  bool value = 1;
+  // The error code. 8: the Android device could not start a push-to-talk session and ended it; the connection stays
+  // open. After any other code the Android device closes the connection.
+  int32 code = 1;
   RemoteMessage message = 2;
 }
 
@@ -898,7 +907,12 @@ message RemoteMessage {
   RemoteImeBatchEdit remote_ime_batch_edit = 21;
   RemoteImeShowRequest remote_ime_show_request = 22;
   RemoteVoiceBegin remote_voice_begin = 30;
-  RemoteVoicePayload remote_voice_payload = 31;
+  // From the client: raw audio of the open voice session, not wrapped in a message.
+  // 16-bit little-endian mono PCM at the sample rate of RemoteVoiceBegin. Any even number of bytes:
+  // the device handles each message on its own and drops an odd last byte.
+  // From the Android device: a serialized RemoteVoiceEnd, when it stopped listening or did not accept the session_id.
+  optional bytes remote_voice_payload = 31;
+  // Sent from the client only: ends the voice session.
   RemoteVoiceEnd remote_voice_end = 32;
   RemoteStart remote_start = 40;
   RemoteSetVolumeLevel remote_set_volume_level = 50;

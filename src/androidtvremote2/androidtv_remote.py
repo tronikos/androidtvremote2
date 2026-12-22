@@ -16,7 +16,7 @@ from .const import LOGGER
 from .exceptions import CannotConnect, ConnectionClosed, InvalidAuth
 from .pairing import PairingProtocol
 from .remote import VOICE_SESSION_TIMEOUT, RemoteProtocol
-from .remotemessage_pb2 import RemoteDirection
+from .remotemessage_pb2 import RemoteDirection, RemoteKeyCode
 from .voice_stream import VoiceStream
 
 if TYPE_CHECKING:
@@ -72,6 +72,8 @@ class AndroidTVRemote:
         loop: asyncio.AbstractEventLoop | None = None,
         enable_ime: bool = True,
         enable_voice: bool = False,
+        *,
+        wake_port: int = 6465,
     ) -> None:
         """Initialize.
 
@@ -85,6 +87,7 @@ class AndroidTVRemote:
         :param enable_ime: Needed for getting current_app.
                Disable for devices that show 'Use keyboard on mobile device screen'.
         :param enable_voice: Enable sending voice commands to the device.
+        :param wake_port: TCP wake port (advertised as ``wp`` over Zeroconf).
         """
         self._client_name = client_name
         self._certfile = certfile
@@ -92,6 +95,7 @@ class AndroidTVRemote:
         self.host = host
         self._api_port = api_port
         self._pair_port = pair_port
+        self.wake_port = wake_port
         self._loop = loop or asyncio.get_running_loop()
         self._enable_ime = enable_ime
         self._enable_voice = enable_voice
@@ -99,6 +103,8 @@ class AndroidTVRemote:
         self._remote_message_protocol: RemoteProtocol | None = None
         self._pairing_message_protocol: PairingProtocol | None = None
         self._reconnect_task: asyncio.Task[None] | None = None
+        self._connect_lock = asyncio.Lock()
+        self._turn_on_lock = asyncio.Lock()
         self._ssl_context: ssl.SSLContext | None = None
         self._is_on_updated_callbacks: list[Callable[[bool], None]] = []
         self._current_app_updated_callbacks: list[Callable[[str], None]] = []
@@ -125,6 +131,9 @@ class AndroidTVRemote:
         self._on_current_app_updated = current_app_updated
         self._on_volume_info_updated = volume_info_updated
         self._on_is_available_updated = is_available_updated
+
+    def _is_connected(self) -> bool:
+        return self._remote_message_protocol is not None and not self._remote_message_protocol.on_con_lost.done()
 
     @property
     def is_on(self) -> bool | None:
@@ -236,6 +245,135 @@ class AndroidTVRemote:
         self._ssl_context = ssl_context
         return self._ssl_context
 
+    async def _async_wake(self, wake_timeout: float = 5.0) -> bool:
+        port = self.wake_port
+        ssl_context = await self._create_ssl_context()
+        on_con_lost = self._loop.create_future()
+        on_remote_started = self._loop.create_future()
+        LOGGER.debug("Connecting to wake port %s:%s", self.host, port)
+        try:
+            _, protocol = await asyncio.wait_for(
+                self._loop.create_connection(
+                    lambda: RemoteProtocol(
+                        on_con_lost,
+                        on_remote_started,
+                        lambda _is_on: None,
+                        lambda _app: None,
+                        lambda _vol: None,
+                        self._loop,
+                        enable_ime=False,
+                        enable_voice=False,
+                    ),
+                    self.host,
+                    port,
+                    ssl=ssl_context,
+                ),
+                timeout=wake_timeout,
+            )
+        except (OSError, asyncio.TimeoutError) as exc:
+            LOGGER.debug("Couldn't connect to wake port %s:%s. Error: %s", self.host, port, exc)
+            if isinstance(exc, ssl.SSLError):
+                raise InvalidAuth("Need to pair") from exc
+            raise CannotConnect(f"Couldn't connect to {self.host}:{port}") from exc
+
+        try:
+            done, _ = await asyncio.wait(
+                (on_con_lost, on_remote_started), timeout=wake_timeout, return_when=asyncio.FIRST_COMPLETED
+            )
+            if not done:
+                raise CannotConnect(f"Timed out waiting for wake port {self.host}:{port}")
+            if on_con_lost.done():
+                con_lost_exc = on_con_lost.result()
+                LOGGER.debug("Wake port %s:%s closed before remote started: %s", self.host, port, con_lost_exc)
+                if isinstance(con_lost_exc, ssl.SSLError):
+                    raise InvalidAuth("Need to pair again") from con_lost_exc
+                raise ConnectionClosed("Connection closed") from con_lost_exc
+
+            if protocol.is_on:
+                LOGGER.debug("Wake port %s:%s reports remote_start.started=True; skipping POWER", self.host, port)
+                return False
+
+            LOGGER.debug("Wake port %s:%s reports remote_start.started=False; sending POWER", self.host, port)
+            protocol.send_key_command(RemoteKeyCode.KEYCODE_POWER)
+            # Wait briefly for the POWER command to flush (or for the wake port to close).
+            await asyncio.wait((on_con_lost,), timeout=0.5)
+            return True
+        finally:
+            protocol.close()
+
+    async def _async_connect_with_retry(self, connect_timeout: float) -> None:
+        deadline = self._loop.time() + connect_timeout
+        delay = 0.5
+        last_exc: Exception | None = None
+        while True:
+            if self._is_connected():
+                return
+            remaining = deadline - self._loop.time()
+            if remaining <= 0:
+                break
+            try:
+                await asyncio.wait_for(self.async_connect(), timeout=min(3.0, remaining))
+            except InvalidAuth:
+                raise
+            except (CannotConnect, ConnectionClosed, asyncio.TimeoutError) as exc:
+                last_exc = exc
+                LOGGER.debug("Waiting for %s:%s after wake (%s); retrying in %.1fs", self.host, self._api_port, exc, delay)
+                sleep_time = min(delay, max(0.0, deadline - self._loop.time()))
+                if sleep_time <= 0:
+                    break
+                await asyncio.sleep(sleep_time)
+                delay = min(delay * 1.5, 2.0)
+            else:
+                return
+
+        if isinstance(last_exc, (CannotConnect, ConnectionClosed)):
+            raise last_exc
+        raise CannotConnect(f"Timed out connecting to {self.host}:{self._api_port}") from last_exc
+
+    async def async_turn_on(self, connect_timeout: float = 15.0) -> None:
+        """Turn the Android TV on, waking it via the wake port if disconnected.
+
+        The device must already be paired from a previous session.
+
+        :param connect_timeout: maximum seconds to wait for the API port after waking.
+        :raises CannotConnect: if neither the wake port nor the API port is reachable.
+        :raises ConnectionClosed: if the connection is lost before the remote is ready.
+        :raises InvalidAuth: if pairing is needed first or the certificate is rejected.
+        """
+        async with self._turn_on_lock:
+            if self._is_connected():
+                if not self.is_on:
+                    self.send_key_command(RemoteKeyCode.KEYCODE_POWER)
+                return
+
+            try:
+                sent_power = await self._async_wake()
+            except InvalidAuth:
+                raise
+            except (CannotConnect, ConnectionClosed) as wake_exc:
+                LOGGER.debug(
+                    "Wake port %s:%s unavailable (%s); trying API port %s directly",
+                    self.host,
+                    self.wake_port,
+                    wake_exc,
+                    self._api_port,
+                )
+                try:
+                    await self.async_connect()
+                except InvalidAuth:
+                    raise
+                except (CannotConnect, ConnectionClosed):
+                    raise wake_exc from None
+                self._on_is_available_updated(True)
+                if not self.is_on:
+                    self.send_key_command(RemoteKeyCode.KEYCODE_POWER)
+                return
+
+            await self._async_connect_with_retry(connect_timeout)
+            self._on_is_available_updated(True)
+            if not sent_power and not self.is_on:
+                self.send_key_command(RemoteKeyCode.KEYCODE_POWER)
+
     async def async_connect(self) -> None:
         """Connect to an Android TV.
 
@@ -243,6 +381,10 @@ class AndroidTVRemote:
         :raises ConnectionClosed: if connection was lost while waiting for the remote to start.
         :raises InvalidAuth: if pairing is needed first.
         """
+        async with self._connect_lock:
+            await self._async_connect()
+
+    async def _async_connect(self) -> None:
         ssl_context = await self._create_ssl_context()
         if self._remote_message_protocol:
             self._remote_message_protocol.close()
@@ -277,9 +419,11 @@ class AndroidTVRemote:
             await asyncio.wait((on_con_lost, on_remote_started), return_when=asyncio.FIRST_COMPLETED)
         except BaseException:
             self._remote_message_protocol.close()
+            self._remote_message_protocol = None
             raise
         if on_con_lost.done():
             self._remote_message_protocol.close()
+            self._remote_message_protocol = None
             con_lost_exc = on_con_lost.result()
             LOGGER.debug(
                 "Couldn't connect to %s:%s. Error: %s",
@@ -292,35 +436,39 @@ class AndroidTVRemote:
             raise ConnectionClosed("Connection closed") from con_lost_exc
 
     async def _async_reconnect(self, invalid_auth_callback: Callable[[], None] | None = None) -> None:
-        while self._remote_message_protocol:
-            exc = await self._remote_message_protocol.on_con_lost
-            self._on_is_available_updated(False)
-            LOGGER.debug("Disconnected from %s. Error: %s", self.host, exc)
+        while True:
+            if self._remote_message_protocol is not None:
+                exc = await self._remote_message_protocol.on_con_lost
+                self._on_is_available_updated(False)
+                LOGGER.debug("Disconnected from %s. Error: %s", self.host, exc)
             delay_seconds = 0.1
             LOGGER.debug("Trying to reconnect to %s in %s seconds", self.host, delay_seconds)
-            while self._remote_message_protocol:
+            while True:
                 await asyncio.sleep(delay_seconds)
-                try:
-                    await self.async_connect()
-                    self._on_is_available_updated(True)
-                    break
-                except (CannotConnect, ConnectionClosed) as exc:
-                    delay_seconds = min(2 * delay_seconds, 30)
-                    LOGGER.debug(
-                        "Couldn't reconnect to %s. Will retry in %s seconds. Error: %s",
-                        self.host,
-                        delay_seconds,
-                        exc,
-                    )
-                except InvalidAuth as exc:
-                    LOGGER.debug(
-                        "Couldn't reconnect to %s. Won't retry. Error: %s",
-                        self.host,
-                        exc,
-                    )
-                    if invalid_auth_callback:
-                        invalid_auth_callback()
-                    return
+                async with self._connect_lock:
+                    if self._is_connected():
+                        break
+                    try:
+                        await self._async_connect()
+                        self._on_is_available_updated(True)
+                        break
+                    except (CannotConnect, ConnectionClosed) as exc:
+                        delay_seconds = min(2 * delay_seconds, 30)
+                        LOGGER.debug(
+                            "Couldn't reconnect to %s. Will retry in %s seconds. Error: %s",
+                            self.host,
+                            delay_seconds,
+                            exc,
+                        )
+                    except InvalidAuth as exc:
+                        LOGGER.debug(
+                            "Couldn't reconnect to %s. Won't retry. Error: %s",
+                            self.host,
+                            exc,
+                        )
+                        if invalid_auth_callback:
+                            invalid_auth_callback()
+                        return
 
     def keep_reconnecting(self, invalid_auth_callback: Callable[[], None] | None = None) -> None:
         """Create a task to keep reconnecting whenever connection is lost."""

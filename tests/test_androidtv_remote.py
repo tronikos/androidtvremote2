@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ssl
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
@@ -13,7 +14,7 @@ from cryptography.x509.oid import NameOID
 
 from androidtvremote2 import AndroidTVRemote, VoiceStream
 from androidtvremote2.androidtv_remote import _parse_name_and_mac
-from androidtvremote2.exceptions import ConnectionClosed, InvalidAuth
+from androidtvremote2.exceptions import CannotConnect, ConnectionClosed, InvalidAuth
 from androidtvremote2.remote import VOICE_CHUNK_MIN_SIZE
 from androidtvremote2.remotemessage_pb2 import RemoteDirection, RemoteKeyCode, RemoteMessage
 
@@ -413,3 +414,287 @@ async def test_voice_round_trip_through_the_facade(remote: AndroidTVRemote, conn
     task = asyncio.ensure_future(remote.start_voice(timeout=1.0))
     await answer_voice_begin(connected, session_id=2)
     assert (await task).session_id == 2
+
+
+# --- wake port and async_turn_on ----------------------------------------------------
+
+
+async def test_wake_port_defaults_to_6465_and_is_kwarg_only(remote: AndroidTVRemote, tmp_path: Path) -> None:
+    """wake_port defaults to 6465 and must be passed as a keyword argument."""
+    assert remote.wake_port == 6465
+
+    custom = AndroidTVRemote(
+        client_name="pytest",
+        certfile=str(tmp_path / "cert.pem"),
+        keyfile=str(tmp_path / "key.pem"),
+        host="192.0.2.1",
+        wake_port=7000,
+    )
+    assert custom.wake_port == 7000
+
+    with pytest.raises(TypeError):
+        AndroidTVRemote(
+            "pytest",
+            str(tmp_path / "cert.pem"),
+            str(tmp_path / "key.pem"),
+            "192.0.2.1",
+            6466,
+            6467,
+            None,
+            True,
+            False,
+            7000,  # type: ignore[call-arg]
+        )
+
+
+class _WakeTransport(FakeTransport):
+    def __init__(self, on_write: Callable[[], object]) -> None:
+        super().__init__()
+        self._on_write = on_write
+
+    def write(self, data: bytes | bytearray | memoryview) -> None:
+        super().write(data)
+        self._on_write()
+
+
+def _deliver_remote_start(loop: asyncio.AbstractEventLoop, proto: object, started: bool) -> None:
+    msg = RemoteMessage()
+    msg.remote_start.started = started
+    raw = msg.SerializeToString()
+    loop.call_soon(proto.data_received, bytes([len(raw)]) + raw)  # type: ignore[attr-defined]
+
+
+async def test_async_turn_on_when_already_connected_and_off(remote: AndroidTVRemote, connected: RemoteHarness) -> None:
+    """When connected and off, async_turn_on sends POWER over the active connection."""
+    msg = RemoteMessage()
+    msg.remote_start.started = False
+    connected.receive(msg)
+
+    await remote.async_turn_on()
+
+    (sent,) = connected.sent()
+    assert sent.remote_key_inject.key_code == RemoteKeyCode.KEYCODE_POWER
+    assert sent.remote_key_inject.direction == RemoteDirection.SHORT
+
+
+async def test_async_turn_on_when_already_connected_and_on_is_noop(remote: AndroidTVRemote, connected: RemoteHarness) -> None:
+    """When connected and already on, async_turn_on does not send POWER."""
+    msg = RemoteMessage()
+    msg.remote_start.started = True
+    connected.receive(msg)
+
+    await remote.async_turn_on()
+
+    assert connected.sent() == []
+
+
+async def test_async_turn_on_wakes_via_wake_port_then_connects_api_port(
+    remote: AndroidTVRemote, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When disconnected, async_turn_on wakes over wake_port and then connects to api_port."""
+    await remote.async_generate_cert_if_missing()
+    remote.wake_port = 6499
+    ports_called: list[int] = []
+    wake_transport: _WakeTransport | None = None
+    api_transport: FakeTransport | None = None
+    available_events: list[bool] = []
+    remote.add_is_available_updated_callback(available_events.append)
+
+    async def fake_create_connection(
+        protocol_factory: Callable[[], object], _host: str, port: int, *, ssl: object = None
+    ) -> tuple[FakeTransport, object]:
+        nonlocal wake_transport, api_transport
+        assert isinstance(ssl, ssl_module.SSLContext)
+        ports_called.append(port)
+        proto = protocol_factory()
+        if port == 6499:
+            wake_transport = _WakeTransport(lambda: remote._loop.call_soon(proto.connection_lost, None))  # type: ignore[attr-defined]
+            proto.connection_made(wake_transport)  # type: ignore[attr-defined]
+            _deliver_remote_start(remote._loop, proto, started=False)
+            return wake_transport, proto
+        api_transport = FakeTransport()
+        proto.connection_made(api_transport)  # type: ignore[attr-defined]
+        _deliver_remote_start(remote._loop, proto, started=True)
+        return api_transport, proto
+
+    ssl_module = ssl
+    monkeypatch.setattr(remote._loop, "create_connection", fake_create_connection)
+
+    await remote.async_turn_on()
+
+    assert ports_called == [6499, 6466]
+    assert wake_transport is not None
+    assert wake_transport.is_closing() is True
+    wake_sent = parse_written(wake_transport.written, RemoteMessage)
+    assert len(wake_sent) == 1
+    assert isinstance(wake_sent[0], RemoteMessage)
+    assert wake_sent[0].remote_key_inject.key_code == RemoteKeyCode.KEYCODE_POWER
+    assert api_transport is not None
+    assert parse_written(api_transport.written, RemoteMessage) == []
+    assert available_events == [True]
+    remote.disconnect()
+
+
+async def test_async_turn_on_skips_power_on_wake_port_when_already_started(
+    remote: AndroidTVRemote, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When wake_port reports remote_start.started=True, async_turn_on skips POWER and connects api_port."""
+    await remote.async_generate_cert_if_missing()
+    ports_called: list[int] = []
+    wake_transport = FakeTransport()
+    api_transport = FakeTransport()
+
+    async def fake_create_connection(
+        protocol_factory: Callable[[], object], _host: str, port: int, **_kwargs: object
+    ) -> tuple[FakeTransport, object]:
+        ports_called.append(port)
+        proto = protocol_factory()
+        transport = wake_transport if port == 6465 else api_transport
+        proto.connection_made(transport)  # type: ignore[attr-defined]
+        _deliver_remote_start(remote._loop, proto, started=True)
+        return transport, proto
+
+    monkeypatch.setattr(remote._loop, "create_connection", fake_create_connection)
+
+    await remote.async_turn_on()
+
+    assert ports_called == [6465, 6466]
+    assert wake_transport.is_closing() is True
+    assert parse_written(wake_transport.written, RemoteMessage) == []
+    assert parse_written(api_transport.written, RemoteMessage) == []
+    remote.disconnect()
+
+
+async def test_async_turn_on_falls_back_to_api_port_when_wake_port_unavailable(
+    remote: AndroidTVRemote, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When wake_port refuses connection, async_turn_on falls back to api_port and sends POWER if off."""
+    await remote.async_generate_cert_if_missing()
+    ports_called: list[int] = []
+    api_transport = FakeTransport()
+
+    async def fake_create_connection(
+        protocol_factory: Callable[[], object], _host: str, port: int, **_kwargs: object
+    ) -> tuple[FakeTransport, object]:
+        ports_called.append(port)
+        if port == 6465:
+            raise ConnectionRefusedError("no wake port")
+        proto = protocol_factory()
+        proto.connection_made(api_transport)  # type: ignore[attr-defined]
+        _deliver_remote_start(remote._loop, proto, started=False)
+        return api_transport, proto
+
+    monkeypatch.setattr(remote._loop, "create_connection", fake_create_connection)
+
+    await remote.async_turn_on()
+
+    assert ports_called == [6465, 6466]
+    sent = parse_written(api_transport.written, RemoteMessage)
+    assert len(sent) == 1
+    assert isinstance(sent[0], RemoteMessage)
+    assert sent[0].remote_key_inject.key_code == RemoteKeyCode.KEYCODE_POWER
+    remote.disconnect()
+
+
+async def test_async_turn_on_raises_cannot_connect_when_both_ports_fail(
+    remote: AndroidTVRemote, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failing on both wake_port and api_port raises CannotConnect."""
+    await remote.async_generate_cert_if_missing()
+
+    async def fake_create_connection(*_args: object, **_kwargs: object) -> tuple[object, object]:
+        raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(remote._loop, "create_connection", fake_create_connection)
+
+    with pytest.raises(CannotConnect):
+        await remote.async_turn_on()
+
+
+async def test_async_turn_on_raises_invalid_auth_on_ssl_error(
+    remote: AndroidTVRemote, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TLS rejection on wake_port raises InvalidAuth immediately without falling back."""
+    await remote.async_generate_cert_if_missing()
+    ports_called: list[int] = []
+
+    async def fake_create_connection(_factory: object, _host: str, port: int, **_kwargs: object) -> tuple[object, object]:
+        ports_called.append(port)
+        raise ssl.SSLError("alert certificate unknown")
+
+    monkeypatch.setattr(remote._loop, "create_connection", fake_create_connection)
+
+    with pytest.raises(InvalidAuth):
+        await remote.async_turn_on()
+
+    assert ports_called == [6465]
+
+
+async def test_keep_reconnecting_starts_from_disconnected(remote: AndroidTVRemote, monkeypatch: pytest.MonkeyPatch) -> None:
+    """keep_reconnecting() retries even when never connected yet and does not emit False first."""
+    await remote.async_generate_cert_if_missing()
+    availability: list[bool] = []
+    available_event = asyncio.Event()
+
+    def on_available(is_available: bool) -> None:
+        availability.append(is_available)
+        if is_available:
+            available_event.set()
+
+    remote.add_is_available_updated_callback(on_available)
+
+    attempts = 0
+
+    async def fake_create_connection(
+        protocol_factory: Callable[[], object], _host: str, _port: int, **_kwargs: object
+    ) -> tuple[FakeTransport, object]:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise ConnectionRefusedError("still in standby")
+        transport = FakeTransport()
+        proto = protocol_factory()
+        proto.connection_made(transport)  # type: ignore[attr-defined]
+        _deliver_remote_start(remote._loop, proto, started=False)
+        return transport, proto
+
+    real_sleep = asyncio.sleep
+
+    async def fast_sleep(delay: float) -> None:
+        await real_sleep(0 if delay < 1.0 else delay)
+
+    monkeypatch.setattr(remote._loop, "create_connection", fake_create_connection)
+    monkeypatch.setattr("androidtvremote2.androidtv_remote.asyncio.sleep", fast_sleep)
+
+    remote.keep_reconnecting()
+    await asyncio.wait_for(available_event.wait(), timeout=2.0)
+
+    assert attempts == 3
+    assert availability == [True]
+    remote.disconnect()
+
+
+async def test_keep_reconnecting_from_disconnected_invalid_auth(
+    remote: AndroidTVRemote, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """keep_reconnecting() from disconnected invokes invalid_auth_callback and stops on InvalidAuth."""
+    await remote.async_generate_cert_if_missing()
+    reauth_called = asyncio.Event()
+
+    async def fake_create_connection(*_args: object, **_kwargs: object) -> tuple[object, object]:
+        raise ssl.SSLError("certificate rejected")
+
+    real_sleep = asyncio.sleep
+
+    async def fast_sleep(delay: float) -> None:
+        await real_sleep(0 if delay < 1.0 else delay)
+
+    monkeypatch.setattr(remote._loop, "create_connection", fake_create_connection)
+    monkeypatch.setattr("androidtvremote2.androidtv_remote.asyncio.sleep", fast_sleep)
+
+    remote.keep_reconnecting(reauth_called.set)
+    await asyncio.wait_for(reauth_called.wait(), timeout=2.0)
+    assert remote._reconnect_task is not None
+    await asyncio.wait_for(remote._reconnect_task, timeout=2.0)
+    assert remote._reconnect_task.done()
+    remote.disconnect()

@@ -51,6 +51,9 @@ VOICE_SESSION_TIMEOUT = 2.0
 # Amazon Transcribe recommends (https://docs.aws.amazon.com/transcribe/latest/dg/streaming.html).
 # Audio that does not fill a message waits for more, or for the end of the session.
 VOICE_CHUNK_MS = 100
+# The most bytes of audio in one `remote_voice_payload` message. The device closes the connection when
+# a message is too large, for example a whole WAV file in one message; 20 KiB is known to work.
+VOICE_CHUNK_MAX_SIZE = 20 * 1024
 # Sample rates in Hz the device takes for voice audio: 48000 must be a multiple of the rate.
 VOICE_SAMPLE_RATES = (8000, 12000, 16000, 24000, 48000)
 # Sample rates in Hz the device takes for push-to-talk: 16000 must be a multiple of the rate.
@@ -183,6 +186,13 @@ class RemoteProtocol(ProtobufProtocol):
         ptt = Feature.VOICE | Feature.PTT_ASSISTANT
         return self._active_features & ptt == ptt
 
+    def is_voice_session_open(self, session_id: int) -> bool:
+        """Whether the voice session is open: begun, and neither ended nor dropped with the connection.
+
+        :param session_id: The voice session id.
+        """
+        return self._voice_session_id is not None and self._voice_session_id == session_id
+
     def send_key_command(self, key_code: int | str, direction: int | str = RemoteDirection.SHORT) -> None:
         """Send a key press to Android TV.
 
@@ -271,11 +281,12 @@ class RemoteProtocol(ProtobufProtocol):
         :param sample_rate: Sample rate in Hz of the audio: 8000, 12000, 16000, 24000 or 48000.
             Push-to-talk takes 8000 or 16000. Defaults to 8000.
         :param push_to_talk: Begin a push-to-talk session instead of sending ``KEYCODE_SEARCH``.
-        :param chunk_size: Bytes of audio in one message to the device: a positive even number.
-            Defaults to ``VOICE_CHUNK_MS`` (100 ms) of audio at the sample rate, 3200 bytes at 16 kHz.
+        :param chunk_size: Bytes of audio in one message to the device: a positive even number up to
+            ``VOICE_CHUNK_MAX_SIZE`` (20 KiB). Defaults to ``VOICE_CHUNK_MS`` (100 ms) of audio at the
+            sample rate, 3200 bytes at 16 kHz.
         :raises ValueError: If the sample rate is not one of ``VOICE_SAMPLE_RATES``, or for
             push-to-talk of ``VOICE_PUSH_TO_TALK_SAMPLE_RATES``, or if the chunk size is not a
-            positive even number.
+            positive even number up to ``VOICE_CHUNK_MAX_SIZE``.
         :raises ConnectionClosed: If the connection is lost.
         :raises VoiceSessionInProgress: If a voice session is already in progress.
         :raises PushToTalkNotEnabled: For push-to-talk, if it is not enabled.
@@ -288,8 +299,10 @@ class RemoteProtocol(ProtobufProtocol):
         if chunk_size is None:
             # 16-bit samples: an even number of bytes, as every sample rate is a multiple of 1000.
             chunk_size = sample_rate * 2 * VOICE_CHUNK_MS // 1000
-        elif chunk_size <= 0 or chunk_size % 2:
-            raise ValueError(f"Unsupported voice chunk size {chunk_size}, use a positive even number of bytes")
+        elif chunk_size <= 0 or chunk_size % 2 or chunk_size > VOICE_CHUNK_MAX_SIZE:
+            raise ValueError(
+                f"Unsupported voice chunk size {chunk_size}, use a positive even number of bytes up to {VOICE_CHUNK_MAX_SIZE}"
+            )
 
         if self.transport is None or self.transport.is_closing():
             raise ConnectionClosed("Connection has been lost")
@@ -329,6 +342,7 @@ class RemoteProtocol(ProtobufProtocol):
         begin.remote_voice_begin.channel_config = _VOICE_CHANNEL_IN_MONO
         begin.remote_voice_begin.audio_format = _VOICE_ENCODING_PCM_16BIT
         self._send_message(begin)
+        self._reset_idle_disconnect_task()
         self._voice_buffer.clear()
         self._voice_chunk_size = chunk_size
         self._voice_session_id = session_id
@@ -379,6 +393,7 @@ class RemoteProtocol(ProtobufProtocol):
         end = RemoteMessage()
         end.remote_voice_end.session_id = session_id
         self._send_message(end)
+        self._reset_idle_disconnect_task()
         self._voice_session_id = None
 
     def _send_voice_payload(self, payload: bytes) -> None:
@@ -386,6 +401,7 @@ class RemoteProtocol(ProtobufProtocol):
         msg = RemoteMessage()
         msg.remote_voice_payload = payload
         self._send_message(msg, False)  # disable logging of voice data
+        self._reset_idle_disconnect_task()
 
     def _handle_message(self, raw_msg: bytes) -> None:  # noqa: PLR0912,PLR0915
         """Handle a message from the server."""
@@ -473,11 +489,18 @@ class RemoteProtocol(ProtobufProtocol):
     def _handle_error(self, error: RemoteError) -> None:
         """Handle an error of the device.
 
-        Code 8 ends the open push-to-talk session; the connection stays. The device closes the
-        connection after any other code.
+        Code 8 ends the open push-to-talk session; the connection stays. If the error carries the
+        ``remote_voice_begin`` it is about, only the session with that id is ended, so that a late
+        error for an earlier session does not end a newer one. The device closes the connection
+        after any other code.
         """
         session_id = self._voice_session_id
         if error.code == _ERROR_PUSH_TO_TALK_REJECTED and session_id is not None and session_id < 0:
+            if error.HasField("message") and error.message.HasField("remote_voice_begin"):
+                rejected = error.message.remote_voice_begin.session_id
+                if rejected != session_id:
+                    LOGGER.debug("Ignoring the rejection of push-to-talk session %d: session %d is open", rejected, session_id)
+                    return
             LOGGER.warning("The device could not start push-to-talk session %d", session_id)
             self._voice_session_id = None
             self._voice_buffer.clear()

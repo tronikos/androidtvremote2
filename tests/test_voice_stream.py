@@ -88,11 +88,36 @@ async def test_send_chunk_after_the_device_ended_the_session_is_refused(
     msg.remote_voice_payload = RemoteVoiceEnd(session_id=42).SerializeToString()
     harness.receive(msg)
 
-    assert voice.closed is False
+    assert voice.closed is True
     assert voice.send_chunk(b"a" * CHUNK) is False
     assert voice.closed is True
     voice.end()
     assert harness.sent() == []
+
+
+async def test_closed_when_the_device_ended_the_session_without_a_chunk(
+    stream: tuple[VoiceStream, RemoteHarness],
+) -> None:
+    """A caller that only waits for the device to end the session sees closed turn True."""
+    voice, harness = stream
+    assert voice.closed is False
+
+    msg = RemoteMessage()
+    msg.remote_voice_payload = RemoteVoiceEnd(session_id=42).SerializeToString()
+    harness.receive(msg)
+
+    assert voice.closed is True
+
+
+async def test_closed_when_the_connection_is_lost(stream: tuple[VoiceStream, RemoteHarness]) -> None:
+    """A lost connection closes the stream; a chunk sent then still raises ConnectionClosed."""
+    voice, harness = stream
+    harness.transport.close()
+    harness.protocol.connection_lost(None)
+
+    assert voice.closed is True
+    with pytest.raises(ConnectionClosed):
+        voice.send_chunk(b"a" * CHUNK)
 
 
 async def test_send_chunk_raises_when_the_connection_is_gone(stream: tuple[VoiceStream, RemoteHarness]) -> None:

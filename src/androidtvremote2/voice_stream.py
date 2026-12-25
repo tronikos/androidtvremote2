@@ -33,8 +33,8 @@ class VoiceStream:
 
     @property
     def closed(self) -> bool:
-        """Whether the voice session is over: ended with end(), or ended by the device as send_chunk detects."""
-        return self._closed
+        """Whether the voice session is over: ended with end(), ended by the device, or the connection is lost."""
+        return self._closed or not self._proto.is_voice_session_open(self.session_id)
 
     def send_chunk(self, chunk: bytes) -> bool:
         """Send a chunk of audio data.

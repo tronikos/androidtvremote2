@@ -480,9 +480,9 @@ class AndroidTVRemote:
             24000 or 48000; 8000 or 16000 for push-to-talk. Defaults to 8000.
         :param push_to_talk: begin a push-to-talk session instead of sending KEYCODE_SEARCH. Needs
             ``enable_push_to_talk`` and a device that offers it (``is_push_to_talk_enabled``).
-        :param chunk_size: bytes of audio in one message to the device, a positive even number.
-            Defaults to 100 ms of audio at the sample rate (3200 bytes at 16 kHz): smaller messages
-            mean less delay, larger ones fewer messages.
+        :param chunk_size: bytes of audio in one message to the device, a positive even number up to
+            20 KiB (``VOICE_CHUNK_MAX_SIZE``). Defaults to 100 ms of audio at the sample rate (3200
+            bytes at 16 kHz): smaller messages mean less delay, larger ones fewer messages.
         :raises ValueError: if the sample rate or the chunk size is not supported.
         :raises ConnectionClosed: if client is disconnected.
         :raises VoiceSessionInProgress: if a voice session is already in progress.

@@ -10,6 +10,7 @@ import pytest
 
 from androidtvremote2.exceptions import ConnectionClosed, PushToTalkNotEnabled, VoiceSessionInProgress
 from androidtvremote2.remote import (
+    VOICE_CHUNK_MAX_SIZE,
     VOICE_CHUNK_MS,
     VOICE_PUSH_TO_TALK_SAMPLE_RATES,
     VOICE_SAMPLE_RATE,
@@ -633,10 +634,12 @@ async def test_device_ending_a_push_to_talk_session_clears_it(remote_factory: Ca
     assert harness.sent() == []
 
 
-def error_from_device(code: int) -> RemoteMessage:
-    """Build the remote_error the device sends."""
+def error_from_device(code: int, begin_session_id: int | None = None) -> RemoteMessage:
+    """Build the remote_error the device sends, with the remote_voice_begin it is about if given."""
     msg = RemoteMessage()
     msg.remote_error.code = code
+    if begin_session_id is not None:
+        msg.remote_error.message.remote_voice_begin.session_id = begin_session_id
     return msg
 
 
@@ -655,6 +658,34 @@ async def test_rejected_push_to_talk_closes_the_session(
     assert harness.protocol.send_voice_chunk(b"\x01\x02", session_id) is False
     assert harness.sent() == []
     assert await harness.protocol.start_voice(sample_rate=16000, push_to_talk=True) == -2
+
+
+async def test_rejected_push_to_talk_of_the_open_session_closes_it(remote_factory: Callable[..., RemoteHarness]) -> None:
+    """Error 8 that names the open push-to-talk session ends it."""
+    harness = push_to_talk_harness(remote_factory)
+    session_id = await harness.protocol.start_voice(sample_rate=16000, push_to_talk=True)
+
+    harness.receive(error_from_device(8, begin_session_id=session_id))
+
+    assert harness.protocol.is_voice_session_open(session_id) is False
+
+
+async def test_late_rejection_of_an_earlier_push_to_talk_session_is_ignored(
+    remote_factory: Callable[..., RemoteHarness], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Error 8 that names an earlier push-to-talk session leaves the open one, a newer one, alone."""
+    harness = push_to_talk_harness(remote_factory)
+    first = await harness.protocol.start_voice(sample_rate=16000, push_to_talk=True)
+    harness.protocol.end_voice(first)
+    second = await harness.protocol.start_voice(sample_rate=16000, push_to_talk=True)
+    harness.clear()
+
+    with caplog.at_level(logging.DEBUG, logger="androidtvremote2"):
+        harness.receive(error_from_device(8, begin_session_id=first))
+
+    assert "Ignoring the rejection of push-to-talk session -1: session -2 is open" in caplog.text
+    assert harness.protocol.is_voice_session_open(second) is True
+    assert harness.protocol.send_voice_chunk(b"\x01\x02", second) is True
 
 
 async def test_error_8_without_push_to_talk_is_logged_as_an_error(
@@ -790,11 +821,11 @@ async def test_voice_messages_take_the_given_chunk_size(remote_factory: Callable
     assert voice_payloads(harness) == [b"a" * 200, b"a" * 200, b"a" * 50]
 
 
-@pytest.mark.parametrize("chunk_size", [0, -2, 201])
+@pytest.mark.parametrize("chunk_size", [0, -2, 201, VOICE_CHUNK_MAX_SIZE + 2])
 async def test_start_voice_rejects_an_invalid_chunk_size(
     remote_factory: Callable[..., RemoteHarness], chunk_size: int
 ) -> None:
-    """A chunk size that is not a positive even number raises ValueError before anything is sent."""
+    """A chunk size that is not a positive even number up to 20 KiB raises ValueError before anything is sent."""
     harness = push_to_talk_harness(remote_factory)
     with pytest.raises(ValueError, match="Unsupported voice chunk size"):
         await harness.protocol.start_voice(sample_rate=16000, chunk_size=chunk_size)
@@ -802,6 +833,22 @@ async def test_start_voice_rejects_an_invalid_chunk_size(
         await harness.protocol.start_voice(sample_rate=16000, push_to_talk=True, chunk_size=chunk_size)
 
     assert harness.sent() == []
+
+
+async def test_voice_messages_take_the_largest_chunk_size(remote_factory: Callable[..., RemoteHarness]) -> None:
+    """20 KiB is the largest chunk size: messages of that size are sent."""
+    harness = remote_factory()
+    task = asyncio.ensure_future(harness.protocol.start_voice(1.0, chunk_size=VOICE_CHUNK_MAX_SIZE))
+    await yield_to_loop()
+    begin = RemoteMessage()
+    begin.remote_voice_begin.session_id = 77
+    harness.receive(begin)
+    await task
+    harness.clear()
+
+    harness.protocol.send_voice_chunk(b"a" * (VOICE_CHUNK_MAX_SIZE + 2), 77)
+
+    assert voice_payloads(harness) == [b"a" * VOICE_CHUNK_MAX_SIZE]
 
 
 async def test_voice_payloads_stay_in_whole_samples(remote_factory: Callable[..., RemoteHarness]) -> None:
@@ -876,6 +923,30 @@ async def test_idle_disconnect_task_is_replaced_on_activity(
     assert second is not first
     assert first.cancelled()
     assert not second.done()
+
+
+async def test_voice_messages_reset_the_idle_timer(remote_factory: Callable[..., RemoteHarness]) -> None:
+    """Beginning, streaming and ending a voice session reset the idle timer, as other commands do.
+
+    A push-to-talk session exchanges no key and no answer of the device; a long session must not
+    end the connection as idle.
+    """
+    harness = push_to_talk_harness(remote_factory)
+    tasks = [harness.protocol._idle_disconnect_task]
+
+    session_id = await harness.protocol.start_voice(sample_rate=16000, push_to_talk=True)
+    tasks.append(harness.protocol._idle_disconnect_task)
+    harness.protocol.send_voice_chunk(b"a" * 3200, session_id)
+    tasks.append(harness.protocol._idle_disconnect_task)
+    harness.protocol.end_voice(session_id)
+    tasks.append(harness.protocol._idle_disconnect_task)
+    await yield_to_loop()
+
+    assert all(task is not None for task in tasks)
+    assert len({id(task) for task in tasks}) == len(tasks)
+    assert all(task.cancelled() for task in tasks[:-1] if task is not None)
+    assert tasks[-1] is not None
+    assert not tasks[-1].done()
 
 
 async def test_connection_lost_cancels_the_idle_disconnect_task(

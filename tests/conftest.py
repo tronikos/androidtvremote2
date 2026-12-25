@@ -72,7 +72,7 @@ def parse_written(written: bytes | bytearray, message_type: type[Message] = Remo
 class RemoteHarness:
     """A RemoteProtocol wired up to a FakeTransport, with the callbacks recorded."""
 
-    def __init__(self, enable_ime: bool = True, enable_voice: bool = True) -> None:
+    def __init__(self, *, enable_ime: bool = True, enable_voice: bool = True, enable_push_to_talk: bool = False) -> None:
         """Build a connected RemoteProtocol recording every callback into a list."""
         self.is_on_updates: list[bool] = []
         self.current_app_updates: list[str] = []
@@ -87,6 +87,7 @@ class RemoteHarness:
             loop=loop,
             enable_ime=enable_ime,
             enable_voice=enable_voice,
+            enable_push_to_talk=enable_push_to_talk,
         )
         self.transport = FakeTransport()
         self.protocol.connection_made(self.transport)
@@ -109,8 +110,8 @@ def remote_factory() -> Iterator[Callable[..., RemoteHarness]]:
     """Return a factory building connected RemoteProtocol instances."""
     harnesses: list[RemoteHarness] = []
 
-    def _factory(enable_ime: bool = True, enable_voice: bool = True) -> RemoteHarness:
-        harness = RemoteHarness(enable_ime, enable_voice)
+    def _factory(*, enable_ime: bool = True, enable_voice: bool = True, enable_push_to_talk: bool = False) -> RemoteHarness:
+        harness = RemoteHarness(enable_ime=enable_ime, enable_voice=enable_voice, enable_push_to_talk=enable_push_to_talk)
         harnesses.append(harness)
         return harness
 

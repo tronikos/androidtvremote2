@@ -15,7 +15,7 @@ from .certificate_generator import generate_selfsigned_cert
 from .const import LOGGER
 from .exceptions import CannotConnect, ConnectionClosed, InvalidAuth
 from .pairing import PairingProtocol
-from .remote import VOICE_SESSION_TIMEOUT, RemoteProtocol
+from .remote import VOICE_SAMPLE_RATE, VOICE_SESSION_TIMEOUT, RemoteProtocol
 from .remotemessage_pb2 import RemoteDirection
 from .voice_stream import VoiceStream
 
@@ -72,6 +72,8 @@ class AndroidTVRemote:
         loop: asyncio.AbstractEventLoop | None = None,
         enable_ime: bool = True,
         enable_voice: bool = False,
+        *,
+        enable_push_to_talk: bool = False,
     ) -> None:
         """Initialize.
 
@@ -85,6 +87,8 @@ class AndroidTVRemote:
         :param enable_ime: Needed for getting current_app.
                Disable for devices that show 'Use keyboard on mobile device screen'.
         :param enable_voice: Enable sending voice commands to the device.
+        :param enable_push_to_talk: Enable push-to-talk voice sessions, which the client begins
+               without a key press. Implies enable_voice. Not every device offers it.
         """
         self._client_name = client_name
         self._certfile = certfile
@@ -95,6 +99,7 @@ class AndroidTVRemote:
         self._loop = loop or asyncio.get_running_loop()
         self._enable_ime = enable_ime
         self._enable_voice = enable_voice
+        self._enable_push_to_talk = enable_push_to_talk
         self._transport: asyncio.Transport | None = None
         self._remote_message_protocol: RemoteProtocol | None = None
         self._pairing_message_protocol: PairingProtocol | None = None
@@ -164,6 +169,17 @@ class AndroidTVRemote:
         if not self._remote_message_protocol:
             return None
         return self._remote_message_protocol.is_voice_enabled
+
+    @property
+    def is_push_to_talk_enabled(self) -> bool | None:
+        """Whether push-to-talk voice sessions are enabled on the Android TV.
+
+        Depends on the requested feature at AndroidTVRemote initialization and the supported
+        features of the device.
+        """
+        if not self._remote_message_protocol:
+            return None
+        return self._remote_message_protocol.is_push_to_talk_enabled
 
     def add_is_on_updated_callback(self, callback: Callable[[bool], None]) -> None:
         """Add a callback for when is_on is updated."""
@@ -262,6 +278,7 @@ class AndroidTVRemote:
                     self._loop,
                     self._enable_ime,
                     self._enable_voice,
+                    enable_push_to_talk=self._enable_push_to_talk,
                 ),
                 self.host,
                 self._api_port,
@@ -444,20 +461,38 @@ class AndroidTVRemote:
         prefix = "" if urlparse(app_link_or_app_id).scheme else "market://launch?id="
         self._remote_message_protocol.send_launch_app_command(f"{prefix}{app_link_or_app_id}")
 
-    async def start_voice(self, timeout: float = VOICE_SESSION_TIMEOUT) -> VoiceStream:
+    async def start_voice(
+        self,
+        timeout: float = VOICE_SESSION_TIMEOUT,
+        *,
+        sample_rate: int = VOICE_SAMPLE_RATE,
+        push_to_talk: bool = False,
+        chunk_size: int | None = None,
+    ) -> VoiceStream:
         """Start a streaming voice session.
 
         A ``VoiceStream`` session wrapper is returned if the voice session can be established
         within the given timeout. The session needs to be closed with ``end()`` (or through the
-        asynchronous context manager) before a new session is started.
+        asynchronous context manager) before a new session is started, unless the device ended it.
 
         :param timeout: optional timeout for session readiness. Defaults to 2 seconds.
+        :param sample_rate: sample rate in Hz of the 16-bit mono PCM audio: 8000, 12000, 16000,
+            24000 or 48000; 8000 or 16000 for push-to-talk. Defaults to 8000.
+        :param push_to_talk: begin a push-to-talk session instead of sending KEYCODE_SEARCH. Needs
+            ``enable_push_to_talk`` and a device that offers it (``is_push_to_talk_enabled``).
+        :param chunk_size: bytes of audio in one message to the device, a positive even number up to
+            20 KiB (``VOICE_CHUNK_MAX_SIZE``). Defaults to 100 ms of audio at the sample rate (3200
+            bytes at 16 kHz): smaller messages mean less delay, larger ones fewer messages.
+        :raises ValueError: if the sample rate or the chunk size is not supported.
         :raises ConnectionClosed: if client is disconnected.
         :raises VoiceSessionInProgress: if a voice session is already in progress.
+        :raises PushToTalkNotEnabled: for push-to-talk, if it is not enabled.
         :raises asyncio.TimeoutError: if the device does not begin voice in time.
         """
         if not self._remote_message_protocol:
             LOGGER.debug("Called start_voice after disconnect")
             raise ConnectionClosed("Called start_voice after disconnect")
-        session_id = await self._remote_message_protocol.start_voice(timeout)
-        return VoiceStream(self._remote_message_protocol, session_id)
+        session_id = await self._remote_message_protocol.start_voice(
+            timeout, sample_rate=sample_rate, push_to_talk=push_to_talk, chunk_size=chunk_size
+        )
+        return VoiceStream(self._remote_message_protocol, session_id, sample_rate=sample_rate)

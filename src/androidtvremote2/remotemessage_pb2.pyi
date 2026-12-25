@@ -1875,42 +1875,47 @@ class RemoteVoiceEnd(google.protobuf.message.Message):
 global___RemoteVoiceEnd = RemoteVoiceEnd
 
 @typing.final
-class RemoteVoicePayload(google.protobuf.message.Message):
-    DESCRIPTOR: google.protobuf.descriptor.Descriptor
-
-    SESSION_ID_FIELD_NUMBER: builtins.int
-    SAMPLES_FIELD_NUMBER: builtins.int
-    session_id: builtins.int
-    samples: builtins.bytes
-    """Audio configuration in RemoteVoiceBegin is unknown.
-    Default audio sample payload is a sequence of 16-bit PCM, 8 kHz, mono samples, split into 20 KB messages.
-    """
-    def __init__(
-        self,
-        *,
-        session_id: builtins.int = ...,
-        samples: builtins.bytes = ...,
-    ) -> None: ...
-    def ClearField(self, field_name: typing.Literal["samples", b"samples", "session_id", b"session_id"]) -> None: ...
-
-global___RemoteVoicePayload = RemoteVoicePayload
-
-@typing.final
 class RemoteVoiceBegin(google.protobuf.message.Message):
+    """From the Android device: an app started recording, for example after KEYCODE_SEARCH, and asks for audio.
+    From the client: the answer that opens the voice session. It echoes session_id and may set the audio configuration.
+    Push-to-talk: the client opens a session of its own, without a request of the device and without an answer.
+    The audio follows in RemoteMessage.remote_voice_payload.
+    """
+
     DESCRIPTOR: google.protobuf.descriptor.Descriptor
 
     SESSION_ID_FIELD_NUMBER: builtins.int
     PACKAGE_NAME_FIELD_NUMBER: builtins.int
+    SAMPLE_RATE_FIELD_NUMBER: builtins.int
+    CHANNEL_CONFIG_FIELD_NUMBER: builtins.int
+    AUDIO_FORMAT_FIELD_NUMBER: builtins.int
     session_id: builtins.int
-    package_name: builtins.str
-    """Package name is sent from the Android device as a response to sending KEYCODE_SEARCH and not required when sending audio."""
+    """Positive from the Android device. From the client: the same id, or a negative id for push-to-talk, which needs
+    the feature PTT_ASSISTANT (16) in RemoteConfigure.code1.
+    """
+    sample_rate: builtins.int
+    """Sent from the client: the audio configuration. Fields that are not set default to 8000 Hz, mono, 16-bit PCM.
+    48000 must be a multiple of the sample rate: 8000, 12000, 16000, 24000 or 48000. For push-to-talk, 16000 must be
+    a multiple of it: 8000 or 16000.
+    """
+    channel_config: builtins.int
+    """android.media.AudioFormat.CHANNEL_IN_MONO (16). Other values are rejected."""
+    audio_format: builtins.int
+    """android.media.AudioFormat.ENCODING_PCM_16BIT (2)."""
+    @property
+    def package_name(self) -> google.protobuf.internal.containers.RepeatedScalarFieldContainer[builtins.str]:
+        """Sent from the Android device: the packages of the recording app. Not required when sending audio."""
+
     def __init__(
         self,
         *,
         session_id: builtins.int = ...,
-        package_name: builtins.str = ...,
+        package_name: collections.abc.Iterable[builtins.str] | None = ...,
+        sample_rate: builtins.int = ...,
+        channel_config: builtins.int = ...,
+        audio_format: builtins.int = ...,
     ) -> None: ...
-    def ClearField(self, field_name: typing.Literal["package_name", b"package_name", "session_id", b"session_id"]) -> None: ...
+    def ClearField(self, field_name: typing.Literal["audio_format", b"audio_format", "channel_config", b"channel_config", "package_name", b"package_name", "sample_rate", b"sample_rate", "session_id", b"session_id"]) -> None: ...
 
 global___RemoteVoiceBegin = RemoteVoiceBegin
 
@@ -2204,19 +2209,22 @@ global___RemoteConfigure = RemoteConfigure
 class RemoteError(google.protobuf.message.Message):
     DESCRIPTOR: google.protobuf.descriptor.Descriptor
 
-    VALUE_FIELD_NUMBER: builtins.int
+    CODE_FIELD_NUMBER: builtins.int
     MESSAGE_FIELD_NUMBER: builtins.int
-    value: builtins.bool
+    code: builtins.int
+    """The error code. 8: the Android device could not start a push-to-talk session and ended it; the connection stays
+    open. After any other code the Android device closes the connection.
+    """
     @property
     def message(self) -> global___RemoteMessage: ...
     def __init__(
         self,
         *,
-        value: builtins.bool = ...,
+        code: builtins.int = ...,
         message: global___RemoteMessage | None = ...,
     ) -> None: ...
     def HasField(self, field_name: typing.Literal["message", b"message"]) -> builtins.bool: ...
-    def ClearField(self, field_name: typing.Literal["message", b"message", "value", b"value"]) -> None: ...
+    def ClearField(self, field_name: typing.Literal["code", b"code", "message", b"message"]) -> None: ...
 
 global___RemoteError = RemoteError
 
@@ -2242,6 +2250,12 @@ class RemoteMessage(google.protobuf.message.Message):
     REMOTE_SET_PREFERRED_AUDIO_DEVICE_FIELD_NUMBER: builtins.int
     REMOTE_RESET_PREFERRED_AUDIO_DEVICE_FIELD_NUMBER: builtins.int
     REMOTE_APP_LINK_LAUNCH_REQUEST_FIELD_NUMBER: builtins.int
+    remote_voice_payload: builtins.bytes
+    """From the client: raw audio of the open voice session, not wrapped in a message.
+    16-bit little-endian mono PCM at the sample rate of RemoteVoiceBegin. Any even number of bytes:
+    the device handles each message on its own and drops an odd last byte.
+    From the Android device: a serialized RemoteVoiceEnd, when it stopped listening or did not accept the session_id.
+    """
     @property
     def remote_configure(self) -> global___RemoteConfigure: ...
     @property
@@ -2263,9 +2277,9 @@ class RemoteMessage(google.protobuf.message.Message):
     @property
     def remote_voice_begin(self) -> global___RemoteVoiceBegin: ...
     @property
-    def remote_voice_payload(self) -> global___RemoteVoicePayload: ...
-    @property
-    def remote_voice_end(self) -> global___RemoteVoiceEnd: ...
+    def remote_voice_end(self) -> global___RemoteVoiceEnd:
+        """Sent from the client only: ends the voice session."""
+
     @property
     def remote_start(self) -> global___RemoteStart: ...
     @property
@@ -2291,7 +2305,7 @@ class RemoteMessage(google.protobuf.message.Message):
         remote_ime_batch_edit: global___RemoteImeBatchEdit | None = ...,
         remote_ime_show_request: global___RemoteImeShowRequest | None = ...,
         remote_voice_begin: global___RemoteVoiceBegin | None = ...,
-        remote_voice_payload: global___RemoteVoicePayload | None = ...,
+        remote_voice_payload: builtins.bytes | None = ...,
         remote_voice_end: global___RemoteVoiceEnd | None = ...,
         remote_start: global___RemoteStart | None = ...,
         remote_set_volume_level: global___RemoteSetVolumeLevel | None = ...,
@@ -2300,7 +2314,8 @@ class RemoteMessage(google.protobuf.message.Message):
         remote_reset_preferred_audio_device: global___RemoteResetPreferredAudioDevice | None = ...,
         remote_app_link_launch_request: global___RemoteAppLinkLaunchRequest | None = ...,
     ) -> None: ...
-    def HasField(self, field_name: typing.Literal["remote_adjust_volume_level", b"remote_adjust_volume_level", "remote_app_link_launch_request", b"remote_app_link_launch_request", "remote_configure", b"remote_configure", "remote_error", b"remote_error", "remote_ime_batch_edit", b"remote_ime_batch_edit", "remote_ime_key_inject", b"remote_ime_key_inject", "remote_ime_show_request", b"remote_ime_show_request", "remote_key_inject", b"remote_key_inject", "remote_ping_request", b"remote_ping_request", "remote_ping_response", b"remote_ping_response", "remote_reset_preferred_audio_device", b"remote_reset_preferred_audio_device", "remote_set_active", b"remote_set_active", "remote_set_preferred_audio_device", b"remote_set_preferred_audio_device", "remote_set_volume_level", b"remote_set_volume_level", "remote_start", b"remote_start", "remote_voice_begin", b"remote_voice_begin", "remote_voice_end", b"remote_voice_end", "remote_voice_payload", b"remote_voice_payload"]) -> builtins.bool: ...
-    def ClearField(self, field_name: typing.Literal["remote_adjust_volume_level", b"remote_adjust_volume_level", "remote_app_link_launch_request", b"remote_app_link_launch_request", "remote_configure", b"remote_configure", "remote_error", b"remote_error", "remote_ime_batch_edit", b"remote_ime_batch_edit", "remote_ime_key_inject", b"remote_ime_key_inject", "remote_ime_show_request", b"remote_ime_show_request", "remote_key_inject", b"remote_key_inject", "remote_ping_request", b"remote_ping_request", "remote_ping_response", b"remote_ping_response", "remote_reset_preferred_audio_device", b"remote_reset_preferred_audio_device", "remote_set_active", b"remote_set_active", "remote_set_preferred_audio_device", b"remote_set_preferred_audio_device", "remote_set_volume_level", b"remote_set_volume_level", "remote_start", b"remote_start", "remote_voice_begin", b"remote_voice_begin", "remote_voice_end", b"remote_voice_end", "remote_voice_payload", b"remote_voice_payload"]) -> None: ...
+    def HasField(self, field_name: typing.Literal["_remote_voice_payload", b"_remote_voice_payload", "remote_adjust_volume_level", b"remote_adjust_volume_level", "remote_app_link_launch_request", b"remote_app_link_launch_request", "remote_configure", b"remote_configure", "remote_error", b"remote_error", "remote_ime_batch_edit", b"remote_ime_batch_edit", "remote_ime_key_inject", b"remote_ime_key_inject", "remote_ime_show_request", b"remote_ime_show_request", "remote_key_inject", b"remote_key_inject", "remote_ping_request", b"remote_ping_request", "remote_ping_response", b"remote_ping_response", "remote_reset_preferred_audio_device", b"remote_reset_preferred_audio_device", "remote_set_active", b"remote_set_active", "remote_set_preferred_audio_device", b"remote_set_preferred_audio_device", "remote_set_volume_level", b"remote_set_volume_level", "remote_start", b"remote_start", "remote_voice_begin", b"remote_voice_begin", "remote_voice_end", b"remote_voice_end", "remote_voice_payload", b"remote_voice_payload"]) -> builtins.bool: ...
+    def ClearField(self, field_name: typing.Literal["_remote_voice_payload", b"_remote_voice_payload", "remote_adjust_volume_level", b"remote_adjust_volume_level", "remote_app_link_launch_request", b"remote_app_link_launch_request", "remote_configure", b"remote_configure", "remote_error", b"remote_error", "remote_ime_batch_edit", b"remote_ime_batch_edit", "remote_ime_key_inject", b"remote_ime_key_inject", "remote_ime_show_request", b"remote_ime_show_request", "remote_key_inject", b"remote_key_inject", "remote_ping_request", b"remote_ping_request", "remote_ping_response", b"remote_ping_response", "remote_reset_preferred_audio_device", b"remote_reset_preferred_audio_device", "remote_set_active", b"remote_set_active", "remote_set_preferred_audio_device", b"remote_set_preferred_audio_device", "remote_set_volume_level", b"remote_set_volume_level", "remote_start", b"remote_start", "remote_voice_begin", b"remote_voice_begin", "remote_voice_end", b"remote_voice_end", "remote_voice_payload", b"remote_voice_payload"]) -> None: ...
+    def WhichOneof(self, oneof_group: typing.Literal["_remote_voice_payload", b"_remote_voice_payload"]) -> typing.Literal["remote_voice_payload"] | None: ...
 
 global___RemoteMessage = RemoteMessage

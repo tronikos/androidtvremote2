@@ -15,3 +15,7 @@ class InvalidAuth(Exception):
 
 class VoiceSessionInProgress(Exception):
     """Error to indicate a voice session is already in progress."""
+
+
+class PushToTalkNotEnabled(Exception):
+    """Error to indicate push-to-talk is not enabled: not requested by the client or not offered by the device."""

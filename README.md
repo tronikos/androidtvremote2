@@ -6,7 +6,10 @@ For a list of the most common commands you can send to the Android TV see: [TvKe
 For a full list see [remotemessage.proto](https://github.com/tronikos/androidtvremote2/blob/main/src/androidtvremote2/remotemessage.proto).
 In addition to commands you can send URLs to open apps registered to handle them. See [this guide](https://community.home-assistant.io/t/android-tv-remote-app-links-deep-linking-guide/567921) for how to find deep links for apps.
 
-Voice commands can also be sent as PCM 16-bit mono 8 kHz audio data.
+Voice commands can also be sent as PCM 16-bit mono audio data, at a sample rate of 8, 12, 16, 24 or 48 kHz.
+A voice session starts like a press of the remote's search key, which opens the device's voice assistant such as
+Google Assistant, or with push-to-talk on devices that offer it, at 8 or 16 kHz: the client then opens the session
+itself, without a key press.
 
 ## Credits
 

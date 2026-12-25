@@ -20,9 +20,11 @@ from androidtvremote2 import (
     CannotConnect,
     ConnectionClosed,
     InvalidAuth,
+    PushToTalkNotEnabled,
     VoiceSessionInProgress,
     VolumeInfo,
 )
+from androidtvremote2.remote import VOICE_PUSH_TO_TALK_SAMPLE_RATES, VOICE_SAMPLE_RATES
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,11 +33,13 @@ VOICE_RECORD_SECONDS = 5
 VOICE_STREAM_SECONDS = 10
 VOICE_FORMAT = pyaudio.paInt16
 VOICE_CHANNELS = 1
-VOICE_RATE = 8000
+# Default sample rate in Hz for recording and streaming voice commands
+VOICE_RATE = 16000
 VOICE_FILE = "voice_command.wav"
 
 
-async def _bind_keyboard(remote: AndroidTVRemote) -> None:
+async def _bind_keyboard(remote: AndroidTVRemote, voice_rate: int, *, push_to_talk: bool) -> None:
+    voice_mode = " with push-to-talk" if push_to_talk else ""
     print(
         "\n\nYou can control the connected Android TV with:"
         "\n- arrow keys: move selected item"
@@ -53,10 +57,11 @@ async def _bind_keyboard(remote: AndroidTVRemote) -> None:
         "\n- 'k': Kodi"
         "\n- 'q': quit"
         "\n- 't': send text 'Hello world' to Android TV"
-        "\n- 'v': stream a voice command from the default audio input. Press v again to stop streaming."
-        "\n- 'r': record a " + str(VOICE_RECORD_SECONDS) + "s voice command"
+        "\n- 'v': stream a voice command from the default audio input at " + str(voice_rate) + " Hz" + voice_mode + "."
+        " Press v again to stop streaming."
+        "\n- 'r': record a " + str(VOICE_RECORD_SECONDS) + "s voice command at " + str(voice_rate) + " Hz"
         "\n- 'p': play back pre-recorded voice command"
-        "\n- 'w': send pre-recorded voice command in " + VOICE_FILE + " to Android TV\n\n"
+        "\n- 'w': send pre-recorded voice command in " + VOICE_FILE + " to Android TV" + voice_mode + "\n\n"
     )
     key_mappings = {
         keyboard.Key.up: "DPAD_UP",
@@ -117,7 +122,7 @@ async def _bind_keyboard(remote: AndroidTVRemote) -> None:
         elif key.char == "t":
             remote.send_text("Hello World!")
         elif key.char == "r":
-            _record_voice_command(VOICE_FILE)
+            _record_voice_command(VOICE_FILE, voice_rate)
         elif key.char == "p":
             _play_voice_command(VOICE_FILE)
         elif key.char == "v":
@@ -127,9 +132,11 @@ async def _bind_keyboard(remote: AndroidTVRemote) -> None:
                 continue
             print("Starting voice recording. Press v again to stop. Auto stop after " + str(VOICE_STREAM_SECONDS) + "s")
             voice_stop_event.clear()
-            voice_task = asyncio.get_running_loop().create_task(_stream_voice(remote, voice_stop_event))
+            voice_task = asyncio.get_running_loop().create_task(
+                _stream_voice(remote, voice_stop_event, voice_rate, push_to_talk=push_to_talk)
+            )
         elif key.char == "w":
-            await _send_voice(VOICE_FILE, remote)
+            await _send_voice(VOICE_FILE, remote, push_to_talk=push_to_talk)
 
 
 async def _host_from_zeroconf(timeout: float) -> str:
@@ -215,14 +222,37 @@ async def _main() -> None:
         help="zeroconf scan timeout in seconds",
         default=3,
     )
+    parser.add_argument(
+        "--voice_rate",
+        type=int,
+        choices=VOICE_SAMPLE_RATES,
+        help="sample rate in Hz for recording and streaming voice commands",
+        default=VOICE_RATE,
+    )
+    parser.add_argument(
+        "--voice_ptt",
+        help="start voice commands with push-to-talk instead of the search key, at "
+        + " or ".join(str(rate) for rate in VOICE_PUSH_TO_TALK_SAMPLE_RATES)
+        + " Hz. Not every device offers it.",
+        action="store_true",
+    )
     parser.add_argument("-v", "--verbose", help="enable verbose logging", action="store_true")
     args = parser.parse_args()
+    if args.voice_ptt and args.voice_rate not in VOICE_PUSH_TO_TALK_SAMPLE_RATES:
+        parser.error(f"push-to-talk takes a sample rate of {VOICE_PUSH_TO_TALK_SAMPLE_RATES} Hz, not {args.voice_rate}")
 
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO)
 
     host = args.host or await _host_from_zeroconf(args.scan_timeout)
 
-    remote = AndroidTVRemote(args.client_name, args.certfile, args.keyfile, host, enable_voice=VOICE_ENABLED)
+    remote = AndroidTVRemote(
+        args.client_name,
+        args.certfile,
+        args.keyfile,
+        host,
+        enable_voice=VOICE_ENABLED,
+        enable_push_to_talk=args.voice_ptt,
+    )
 
     if await remote.async_generate_cert_if_missing():
         _LOGGER.info("Generated new certificate")
@@ -246,6 +276,7 @@ async def _main() -> None:
     _LOGGER.info("current_app: %s", remote.current_app)
     _LOGGER.info("volume_info: %s", remote.volume_info)
     _LOGGER.info("voice enabled: %s", remote.is_voice_enabled)
+    _LOGGER.info("push-to-talk enabled: %s", remote.is_push_to_talk_enabled)
 
     def is_on_updated(is_on: bool) -> None:
         _LOGGER.info("Notified that is_on: %s", is_on)
@@ -264,10 +295,10 @@ async def _main() -> None:
     remote.add_volume_info_updated_callback(volume_info_updated)
     remote.add_is_available_updated_callback(is_available_updated)
 
-    await _bind_keyboard(remote)
+    await _bind_keyboard(remote, args.voice_rate, push_to_talk=args.voice_ptt)
 
 
-async def _send_voice(wav_file: str, remote: AndroidTVRemote) -> None:
+async def _send_voice(wav_file: str, remote: AndroidTVRemote, *, push_to_talk: bool) -> None:
     """Send a WAV file as a voice command."""
     if not os.path.isfile(wav_file):
         _LOGGER.error("WAV file not found: %s", wav_file)
@@ -284,15 +315,17 @@ async def _send_voice(wav_file: str, remote: AndroidTVRemote) -> None:
             if wf.getsampwidth() != 2:
                 _LOGGER.error("Only 16-bit WAV files are supported")
                 return
-            if wf.getframerate() != 8000:
-                _LOGGER.error("Only 8 kHz WAV files are supported")
+            sample_rate = wf.getframerate()
+            rates = VOICE_PUSH_TO_TALK_SAMPLE_RATES if push_to_talk else VOICE_SAMPLE_RATES
+            if sample_rate not in rates:
+                _LOGGER.error("Only WAV files with a sample rate of %s Hz are supported", rates)
                 return
             nframes = wf.getnframes()
             pcm_data = wf.readframes(nframes)
 
-        _LOGGER.debug("Loaded WAV file '%s': frames=%d, bytes=%d", wav_file, nframes, len(pcm_data))
+        _LOGGER.debug("Loaded WAV file '%s': rate=%d Hz, frames=%d, bytes=%d", wav_file, sample_rate, nframes, len(pcm_data))
 
-        async with await remote.start_voice() as session:
+        async with await remote.start_voice(sample_rate=sample_rate, push_to_talk=push_to_talk) as session:
             session.send_chunk(pcm_data)
     except FileNotFoundError:
         _LOGGER.exception("WAV file not found")
@@ -300,25 +333,27 @@ async def _send_voice(wav_file: str, remote: AndroidTVRemote) -> None:
         _LOGGER.exception("Invalid/unsupported WAV file %s", wav_file)
     except VoiceSessionInProgress:
         _LOGGER.warning("A voice session is already in progress")
+    except PushToTalkNotEnabled:
+        _LOGGER.warning("Push-to-talk is not enabled in the client or not offered by the device")
     except asyncio.TimeoutError:
         _LOGGER.warning("Timeout: could not start voice session")
     except Exception:
         _LOGGER.exception("Unexpected error in send_voice")
 
 
-def _record_voice_command(wav_file: str) -> None:
-    """Record a WAV file from the default audio input."""
+def _record_voice_command(wav_file: str, rate: int) -> None:
+    """Record a WAV file from the default audio input at the given sample rate."""
     with wave.open(wav_file, "wb") as wf:
         p = pyaudio.PyAudio()
         wf.setnchannels(VOICE_CHANNELS)
         wf.setsampwidth(p.get_sample_size(VOICE_FORMAT))
-        wf.setframerate(VOICE_RATE)
+        wf.setframerate(rate)
 
         def callback(in_data: bytes, frame_count: object, time_info: object, status: object) -> tuple[bytes | None, int]:
             wf.writeframes(in_data)
             return None, pyaudio.paContinue
 
-        stream = p.open(format=VOICE_FORMAT, channels=VOICE_CHANNELS, rate=VOICE_RATE, input=True, stream_callback=callback)
+        stream = p.open(format=VOICE_FORMAT, channels=VOICE_CHANNELS, rate=rate, input=True, stream_callback=callback)
 
         print("Recording " + str(VOICE_RECORD_SECONDS) + "s voice command to:", wav_file)
         start = time.time()
@@ -350,9 +385,10 @@ def _play_voice_command(wav_file: str) -> None:
         p.terminate()
 
 
-async def _stream_voice(remote: AndroidTVRemote, stop_event: asyncio.Event) -> None:
-    """Record from the default audio input and stream as a voice command."""
-    chunk_size = 8 * 1024
+async def _stream_voice(remote: AndroidTVRemote, stop_event: asyncio.Event, rate: int, *, push_to_talk: bool) -> None:
+    """Record from the default audio input at the given sample rate and stream as a voice command."""
+    # 100 ms of audio per microphone callback
+    chunk_size = rate // 10
 
     if not remote.is_voice_enabled:
         _LOGGER.warning("Voice feature is not enabled in the client or not supported on the device")
@@ -361,7 +397,7 @@ async def _stream_voice(remote: AndroidTVRemote, stop_event: asyncio.Event) -> N
     # Start a streaming voice session
     # Context manager calls session.end() automatically
     try:
-        async with await remote.start_voice() as session:
+        async with await remote.start_voice(sample_rate=rate, push_to_talk=push_to_talk) as session:
             if not remote.is_voice_enabled:
                 _LOGGER.warning("Voice feature is not enabled in the client or not supported on the device")
                 return
@@ -378,7 +414,7 @@ async def _stream_voice(remote: AndroidTVRemote, stop_event: asyncio.Event) -> N
             stream = p.open(
                 format=VOICE_FORMAT,
                 channels=VOICE_CHANNELS,
-                rate=VOICE_RATE,
+                rate=rate,
                 input=True,
                 frames_per_buffer=chunk_size,
                 stream_callback=callback,
@@ -399,6 +435,10 @@ async def _stream_voice(remote: AndroidTVRemote, stop_event: asyncio.Event) -> N
                         _LOGGER.debug("Recording stopped: stream became inactive")
                         break
 
+                    if session.closed:
+                        _LOGGER.info("Recording stopped: the Android TV ended the voice session")
+                        break
+
                     try:
                         await asyncio.wait_for(stop_event.wait(), timeout=0.25)
                         break
@@ -410,6 +450,8 @@ async def _stream_voice(remote: AndroidTVRemote, stop_event: asyncio.Event) -> N
                 p.terminate()
     except VoiceSessionInProgress:
         print("A voice session is already in progress.")
+    except PushToTalkNotEnabled:
+        print("Push-to-talk is not enabled in the client or not offered by the device.")
     except asyncio.TimeoutError as e:
         print("Timeout: could not start voice session.", e)
 

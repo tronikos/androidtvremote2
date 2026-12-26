@@ -444,6 +444,18 @@ class AndroidTVRemote:
         prefix = "" if urlparse(app_link_or_app_id).scheme else "market://launch?id="
         self._remote_message_protocol.send_launch_app_command(f"{prefix}{app_link_or_app_id}")
 
+    def send_find_my_remote(self, activate: bool = True) -> None:
+        """Tell Android TV to make its remote to play a sound.
+
+        This does not block; it buffers the data and arranges for it to be sent out asynchronously.
+
+        :raises ConnectionClosed: if client is disconnected.
+        """
+        if not self._remote_message_protocol:
+            LOGGER.debug("Called send_find_my_remote after disconnect")
+            raise ConnectionClosed("Called send_find_my_remote after disconnect")
+        self._remote_message_protocol.send_find_my_remote(activate)
+
     async def start_voice(self, timeout: float = VOICE_SESSION_TIMEOUT) -> VoiceStream:
         """Start a streaming voice session.
 

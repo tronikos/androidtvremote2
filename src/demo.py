@@ -130,6 +130,8 @@ async def _bind_keyboard(remote: AndroidTVRemote) -> None:
             voice_task = asyncio.get_running_loop().create_task(_stream_voice(remote, voice_stop_event))
         elif key.char == "w":
             await _send_voice(VOICE_FILE, remote)
+        elif key.char == "f":
+            remote.send_find_my_remote()
 
 
 async def _host_from_zeroconf(timeout: float) -> str:

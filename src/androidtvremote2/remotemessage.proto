@@ -887,6 +887,16 @@ message RemoteError{
   RemoteMessage message = 2;
 }
 
+enum RemoteFindMyRemoteCommand {
+  UNKNOWN_FIND_MY_REMOTE_COMMAND = 0;
+  ACTIVATE = 1;
+  DEACTIVATE = 2;
+}
+
+message RemoteFindMyRemote {
+  RemoteFindMyRemoteCommand command = 1;
+}
+
 message RemoteMessage {
   RemoteConfigure remote_configure = 1;
   RemoteSetActive remote_set_active = 2;
@@ -905,5 +915,6 @@ message RemoteMessage {
   RemoteAdjustVolumeLevel remote_adjust_volume_level = 51;
   RemoteSetPreferredAudioDevice remote_set_preferred_audio_device = 60;
   RemoteResetPreferredAudioDevice remote_reset_preferred_audio_device = 61;
+  RemoteFindMyRemote remote_find_my_remote = 70;
   RemoteAppLinkLaunchRequest remote_app_link_launch_request = 90;
 }

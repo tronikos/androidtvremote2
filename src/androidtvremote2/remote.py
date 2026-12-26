@@ -19,6 +19,7 @@ from .exceptions import ConnectionClosed, VoiceSessionInProgress
 from .remotemessage_pb2 import (
     RemoteDirection,
     RemoteEditInfo,
+    RemoteFindMyRemoteCommand,
     RemoteImeBatchEdit,
     RemoteImeObject,
     RemoteKeyCode,
@@ -59,6 +60,7 @@ class Feature(IntFlag):
     POWER = 2**5
     VOLUME = 2**6
     APP_LINK = 2**9
+    FIND_MY_REMOTE = 2**11
 
 
 class RemoteProtocol(ProtobufProtocol):
@@ -105,6 +107,7 @@ class RemoteProtocol(ProtobufProtocol):
             | Feature.APP_LINK
             | (Feature.IME if enable_ime else 0)
             | (Feature.VOICE if enable_voice else 0)
+            | Feature.FIND_MY_REMOTE
         )
         self.is_on = False
         self.current_app = ""
@@ -202,6 +205,18 @@ class RemoteProtocol(ProtobufProtocol):
         self._reset_idle_disconnect_task()
         msg = RemoteMessage()
         msg.remote_app_link_launch_request.app_link = app_link
+        self._send_message(msg)
+
+    def send_find_my_remote(self, activate: bool) -> None:
+        """Tell Android TV to make its remote to play a sound.
+
+        This does not block; it buffers the data and arranges for it to be sent out asynchronously.
+        """
+        self._reset_idle_disconnect_task()
+        msg = RemoteMessage()
+        msg.remote_find_my_remote.command = (
+            RemoteFindMyRemoteCommand.ACTIVATE if activate else RemoteFindMyRemoteCommand.DEACTIVATE
+        )
         self._send_message(msg)
 
     async def start_voice(self, timeout: float = VOICE_SESSION_TIMEOUT) -> int:
@@ -304,6 +319,8 @@ class RemoteProtocol(ProtobufProtocol):
                 LOGGER.error("Device doesn't support sending keys. %s", ERROR_SUGGESTION_MSG)
             if Feature.APP_LINK not in supported_features:
                 LOGGER.error("Device doesn't support sending app links. %s", ERROR_SUGGESTION_MSG)
+            if Feature.FIND_MY_REMOTE not in supported_features:
+                LOGGER.error("Device doesn't support 'Find My Remote'.")
             self._active_features &= supported_features
             new_msg.remote_configure.code1 = self._active_features.value
             new_msg.remote_configure.device_info.unknown1 = 1

@@ -1763,6 +1763,23 @@ END_LONG: RemoteDirection.ValueType  # 2
 SHORT: RemoteDirection.ValueType  # 3
 global___RemoteDirection = RemoteDirection
 
+class _RemoteFindMyRemoteCommand:
+    ValueType = typing.NewType("ValueType", builtins.int)
+    V: typing_extensions.TypeAlias = ValueType
+
+class _RemoteFindMyRemoteCommandEnumTypeWrapper(google.protobuf.internal.enum_type_wrapper._EnumTypeWrapper[_RemoteFindMyRemoteCommand.ValueType], builtins.type):
+    DESCRIPTOR: google.protobuf.descriptor.EnumDescriptor
+    UNKNOWN_FIND_MY_REMOTE_COMMAND: _RemoteFindMyRemoteCommand.ValueType  # 0
+    ACTIVATE: _RemoteFindMyRemoteCommand.ValueType  # 1
+    DEACTIVATE: _RemoteFindMyRemoteCommand.ValueType  # 2
+
+class RemoteFindMyRemoteCommand(_RemoteFindMyRemoteCommand, metaclass=_RemoteFindMyRemoteCommandEnumTypeWrapper): ...
+
+UNKNOWN_FIND_MY_REMOTE_COMMAND: RemoteFindMyRemoteCommand.ValueType  # 0
+ACTIVATE: RemoteFindMyRemoteCommand.ValueType  # 1
+DEACTIVATE: RemoteFindMyRemoteCommand.ValueType  # 2
+global___RemoteFindMyRemoteCommand = RemoteFindMyRemoteCommand
+
 @typing.final
 class RemoteAppLinkLaunchRequest(google.protobuf.message.Message):
     DESCRIPTOR: google.protobuf.descriptor.Descriptor
@@ -2221,6 +2238,21 @@ class RemoteError(google.protobuf.message.Message):
 global___RemoteError = RemoteError
 
 @typing.final
+class RemoteFindMyRemote(google.protobuf.message.Message):
+    DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+    COMMAND_FIELD_NUMBER: builtins.int
+    command: global___RemoteFindMyRemoteCommand.ValueType
+    def __init__(
+        self,
+        *,
+        command: global___RemoteFindMyRemoteCommand.ValueType = ...,
+    ) -> None: ...
+    def ClearField(self, field_name: typing.Literal["command", b"command"]) -> None: ...
+
+global___RemoteFindMyRemote = RemoteFindMyRemote
+
+@typing.final
 class RemoteMessage(google.protobuf.message.Message):
     DESCRIPTOR: google.protobuf.descriptor.Descriptor
 
@@ -2241,6 +2273,7 @@ class RemoteMessage(google.protobuf.message.Message):
     REMOTE_ADJUST_VOLUME_LEVEL_FIELD_NUMBER: builtins.int
     REMOTE_SET_PREFERRED_AUDIO_DEVICE_FIELD_NUMBER: builtins.int
     REMOTE_RESET_PREFERRED_AUDIO_DEVICE_FIELD_NUMBER: builtins.int
+    REMOTE_FIND_MY_REMOTE_FIELD_NUMBER: builtins.int
     REMOTE_APP_LINK_LAUNCH_REQUEST_FIELD_NUMBER: builtins.int
     @property
     def remote_configure(self) -> global___RemoteConfigure: ...
@@ -2277,6 +2310,8 @@ class RemoteMessage(google.protobuf.message.Message):
     @property
     def remote_reset_preferred_audio_device(self) -> global___RemoteResetPreferredAudioDevice: ...
     @property
+    def remote_find_my_remote(self) -> global___RemoteFindMyRemote: ...
+    @property
     def remote_app_link_launch_request(self) -> global___RemoteAppLinkLaunchRequest: ...
     def __init__(
         self,
@@ -2298,9 +2333,10 @@ class RemoteMessage(google.protobuf.message.Message):
         remote_adjust_volume_level: global___RemoteAdjustVolumeLevel | None = ...,
         remote_set_preferred_audio_device: global___RemoteSetPreferredAudioDevice | None = ...,
         remote_reset_preferred_audio_device: global___RemoteResetPreferredAudioDevice | None = ...,
+        remote_find_my_remote: global___RemoteFindMyRemote | None = ...,
         remote_app_link_launch_request: global___RemoteAppLinkLaunchRequest | None = ...,
     ) -> None: ...
-    def HasField(self, field_name: typing.Literal["remote_adjust_volume_level", b"remote_adjust_volume_level", "remote_app_link_launch_request", b"remote_app_link_launch_request", "remote_configure", b"remote_configure", "remote_error", b"remote_error", "remote_ime_batch_edit", b"remote_ime_batch_edit", "remote_ime_key_inject", b"remote_ime_key_inject", "remote_ime_show_request", b"remote_ime_show_request", "remote_key_inject", b"remote_key_inject", "remote_ping_request", b"remote_ping_request", "remote_ping_response", b"remote_ping_response", "remote_reset_preferred_audio_device", b"remote_reset_preferred_audio_device", "remote_set_active", b"remote_set_active", "remote_set_preferred_audio_device", b"remote_set_preferred_audio_device", "remote_set_volume_level", b"remote_set_volume_level", "remote_start", b"remote_start", "remote_voice_begin", b"remote_voice_begin", "remote_voice_end", b"remote_voice_end", "remote_voice_payload", b"remote_voice_payload"]) -> builtins.bool: ...
-    def ClearField(self, field_name: typing.Literal["remote_adjust_volume_level", b"remote_adjust_volume_level", "remote_app_link_launch_request", b"remote_app_link_launch_request", "remote_configure", b"remote_configure", "remote_error", b"remote_error", "remote_ime_batch_edit", b"remote_ime_batch_edit", "remote_ime_key_inject", b"remote_ime_key_inject", "remote_ime_show_request", b"remote_ime_show_request", "remote_key_inject", b"remote_key_inject", "remote_ping_request", b"remote_ping_request", "remote_ping_response", b"remote_ping_response", "remote_reset_preferred_audio_device", b"remote_reset_preferred_audio_device", "remote_set_active", b"remote_set_active", "remote_set_preferred_audio_device", b"remote_set_preferred_audio_device", "remote_set_volume_level", b"remote_set_volume_level", "remote_start", b"remote_start", "remote_voice_begin", b"remote_voice_begin", "remote_voice_end", b"remote_voice_end", "remote_voice_payload", b"remote_voice_payload"]) -> None: ...
+    def HasField(self, field_name: typing.Literal["remote_adjust_volume_level", b"remote_adjust_volume_level", "remote_app_link_launch_request", b"remote_app_link_launch_request", "remote_configure", b"remote_configure", "remote_error", b"remote_error", "remote_find_my_remote", b"remote_find_my_remote", "remote_ime_batch_edit", b"remote_ime_batch_edit", "remote_ime_key_inject", b"remote_ime_key_inject", "remote_ime_show_request", b"remote_ime_show_request", "remote_key_inject", b"remote_key_inject", "remote_ping_request", b"remote_ping_request", "remote_ping_response", b"remote_ping_response", "remote_reset_preferred_audio_device", b"remote_reset_preferred_audio_device", "remote_set_active", b"remote_set_active", "remote_set_preferred_audio_device", b"remote_set_preferred_audio_device", "remote_set_volume_level", b"remote_set_volume_level", "remote_start", b"remote_start", "remote_voice_begin", b"remote_voice_begin", "remote_voice_end", b"remote_voice_end", "remote_voice_payload", b"remote_voice_payload"]) -> builtins.bool: ...
+    def ClearField(self, field_name: typing.Literal["remote_adjust_volume_level", b"remote_adjust_volume_level", "remote_app_link_launch_request", b"remote_app_link_launch_request", "remote_configure", b"remote_configure", "remote_error", b"remote_error", "remote_find_my_remote", b"remote_find_my_remote", "remote_ime_batch_edit", b"remote_ime_batch_edit", "remote_ime_key_inject", b"remote_ime_key_inject", "remote_ime_show_request", b"remote_ime_show_request", "remote_key_inject", b"remote_key_inject", "remote_ping_request", b"remote_ping_request", "remote_ping_response", b"remote_ping_response", "remote_reset_preferred_audio_device", b"remote_reset_preferred_audio_device", "remote_set_active", b"remote_set_active", "remote_set_preferred_audio_device", b"remote_set_preferred_audio_device", "remote_set_volume_level", b"remote_set_volume_level", "remote_start", b"remote_start", "remote_voice_begin", b"remote_voice_begin", "remote_voice_end", b"remote_voice_end", "remote_voice_payload", b"remote_voice_payload"]) -> None: ...
 
 global___RemoteMessage = RemoteMessage
